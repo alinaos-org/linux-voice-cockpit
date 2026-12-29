@@ -95,7 +95,10 @@
       .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
       @media (max-width: 48rem) {
         .workspace { grid-template-columns: 1fr; }
-        .control-column { grid-row: 1; }
+        /* Status stays first: it carries errors and what to do about them. */
+        .main-column { display: contents; }
+        .status-panel { order: -2; }
+        .control-column { order: -1; }
         .transcript-card { min-height: 18rem; }
         .transcript { max-height: 24rem; min-height: 13rem; }
       }
@@ -176,7 +179,7 @@
                 </div>
               </form>
             </div>
-            <p class="shortcut-note"><kbd>Space</kbd> hold to talk · <kbd>M</kbd> mute · <kbd>Esc</kbd> interrupt. Shortcuts pause while using a control or typing.</p>
+            <p class="shortcut-note"><kbd>Space</kbd> hold to talk · <kbd>M</kbd> mute · <kbd>Esc</kbd> interrupt. Shortcuts pause while using another control or typing.</p>
           </section>
           <section class="card progress-card" aria-labelledby="progress-heading">
             <div class="section-heading">

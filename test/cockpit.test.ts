@@ -173,6 +173,27 @@ test("bridges a fragmented consult tool call and returns the final result", asyn
   assert.deepEqual(JSON.parse(item.output), { result: "Inspection complete" });
 });
 
+test("a task still running when the call ends is not answered on the closed channel", async () => {
+  const cockpit = new CockpitController(new FakeGateway());
+  const channel = new FakeChannel();
+  const bridge = new RealtimeEventBridge(cockpit, channel);
+  await cockpit.createVoiceSession("agent:main:test");
+  bridge.start();
+  const finishing = bridge.handle({
+    type: "response.function_call_arguments.done",
+    item_id: "item-1",
+    call_id: "call-1",
+    name: "openclaw_agent_consult",
+    arguments: "{\"message\":\"inspect\"}",
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  bridge.stop();
+  await finishing;
+
+  assert.equal(cockpit.state.activeRunId, null);
+  assert.deepEqual(channel.events, []);
+});
+
 test("steering stays bound to the selected OpenClaw session", async () => {
   const gateway = new FakeGateway();
   const cockpit = new CockpitController(gateway);

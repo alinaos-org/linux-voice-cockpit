@@ -55,6 +55,7 @@ export class RealtimeEventBridge {
   #responseActive = false;
   #remotePlaybackEventsSeen = false;
   #transcriptionRequested = false;
+  #stopped = false;
 
   constructor(
     readonly cockpit: CockpitController,
@@ -65,10 +66,12 @@ export class RealtimeEventBridge {
   ) {}
 
   start(): void {
+    this.#stopped = false;
     this.#unsubscribe ??= this.cockpit.gateway.subscribe((event) => this.onGatewayEvent(event));
   }
 
   stop(): void {
+    this.#stopped = true;
     // Close any open utterance first: a consumer that never receives speak.end or
     // speak.cancel stays mid-sentence forever.
     this.cancelSpeaking();
@@ -330,6 +333,7 @@ export class RealtimeEventBridge {
       "talk.client.toolCall",
       { sessionKey, callId: tool.callId, name: tool.name, args },
     );
+    if (this.#stopped) throw new Error("Voice session stopped");
     const runId = accepted.runId ?? accepted.idempotencyKey;
     if (!runId) throw new Error("OpenClaw did not return a run id");
     this.cockpit.setActiveTool(tool.callId, runId);
@@ -382,6 +386,8 @@ export class RealtimeEventBridge {
   }
 
   private submitToolResult(callId: string, output: unknown): void {
+    // The call this result belongs to has ended, and its channel with it.
+    if (this.#stopped) return;
     this.channel.send({
       type: "conversation.item.create",
       item: {

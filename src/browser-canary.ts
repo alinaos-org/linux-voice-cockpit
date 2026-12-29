@@ -1,5 +1,5 @@
 import { AudioTap } from "./audio-tap.js";
-import { permitsGlobalShortcut } from "./browser-interactions.js";
+import { bindPushToTalk, permitsGlobalShortcut } from "./browser-interactions.js";
 import { CockpitController } from "./cockpit-controller.js";
 import {
   RealtimeEventBridge,
@@ -20,6 +20,7 @@ type LocalConnectionState = "connecting" | "connected" | "disconnected";
 type MicrophoneMode = "ptt" | "continuous";
 
 const CONTROL_TIMEOUT_MS = 15_000;
+const MAX_PROGRESS_ITEMS = 8;
 
 class LocalGatewayProxy implements GatewayClient {
   readonly #pending = new Map<string, PendingLocalRequest>();
@@ -262,7 +263,7 @@ const audio = required<HTMLAudioElement>("remote-audio");
 
 const audioTap = new AudioTap({ publish: (frame) => gateway.publishAudioFrame(frame) });
 const transcriptItems = new Map<string, { element: HTMLElement; body: Text; text: string }>();
-const seenProgress = new Set<string>();
+const progressItems = new Map<string, { element: HTMLElement; body: Text }>();
 
 let transport: WebRtcTransport | null = null;
 let bridge: RealtimeEventBridge | null = null;
@@ -481,37 +482,22 @@ modePtt.addEventListener("change", updateMicrophoneMode);
 modeContinuous.addEventListener("change", updateMicrophoneMode);
 function updateMicrophoneMode(): void {
   microphoneMode = modeContinuous.checked ? "continuous" : "ptt";
-  pushToTalkPressed = false;
+  pushToTalkHold.release();
   applyMicrophoneState();
   announce(microphoneMode === "continuous" ? "Continuous microphone mode" : "Push to talk mode");
 }
 
-pushToTalk.addEventListener("pointerdown", (event) => {
-  if (pushToTalk.disabled) return;
-  pushToTalk.setPointerCapture(event.pointerId);
-  setPushToTalk(true);
-});
-pushToTalk.addEventListener("pointerup", () => setPushToTalk(false));
-pushToTalk.addEventListener("pointercancel", () => setPushToTalk(false));
-pushToTalk.addEventListener("lostpointercapture", () => setPushToTalk(false));
+const pushToTalkHold = bindPushToTalk({ button: pushToTalk, document, window }, setPushToTalk);
 
 document.addEventListener("keydown", (event) => {
   if (!permitsGlobalShortcut(event.target)) return;
-  if (event.code === "Space" && !event.repeat) {
-    event.preventDefault();
-    setPushToTalk(true);
-  } else if (event.key.toLowerCase() === "m" && !event.repeat) {
+  if (event.key.toLowerCase() === "m" && !event.repeat) {
     event.preventDefault();
     toggleMute();
   } else if (event.key === "Escape" && !event.repeat) {
     event.preventDefault();
     interruptReply();
   }
-});
-document.addEventListener("keyup", (event) => {
-  if (event.code !== "Space" || !permitsGlobalShortcut(event.target)) return;
-  event.preventDefault();
-  setPushToTalk(false);
 });
 
 function setPushToTalk(pressed: boolean): void {
@@ -539,7 +525,7 @@ window.addEventListener("pagehide", () => {
 }, { once: true });
 
 async function teardown(reset = true): Promise<void> {
-  pushToTalkPressed = false;
+  pushToTalkHold.release();
   replyInterruptible = false;
   interrupt.disabled = true;
   // stop() first: it emits speak.cancel for an open utterance, and that marker has to go
@@ -580,9 +566,15 @@ function renderTranscriptUpdate(update: TranscriptUpdate): void {
 }
 
 function renderProgressUpdate(update: TaskProgressUpdate): void {
-  const key = `${update.runId}:${update.state}:${update.text ?? ""}`;
-  if (seenProgress.has(key)) return;
-  seenProgress.add(key);
+  // Streaming updates repeat a run's state with longer text: keep one entry and refresh it.
+  const key = `${update.runId}:${update.state}`;
+  const text = update.text ?? `Run ${update.runId}`;
+  progressCount.textContent = update.state === "final" ? "Complete" : update.state;
+  const shown = progressItems.get(key);
+  if (shown) {
+    if (update.text) shown.body.data = text;
+    return;
+  }
   progressEmpty.classList.add("hidden");
   const item = document.createElement("li");
   item.className = "progress-item";
@@ -594,11 +586,16 @@ function renderProgressUpdate(update: TaskProgressUpdate): void {
   copy.className = "progress-copy";
   const title = document.createElement("strong");
   title.textContent = update.state;
-  copy.append(title, document.createTextNode(update.text ?? `Run ${update.runId}`));
+  const body = document.createTextNode(text);
+  copy.append(title, body);
   item.append(icon, copy);
   progressList.prepend(item);
-  while (progressList.children.length > 8) progressList.lastElementChild?.remove();
-  progressCount.textContent = update.state === "final" ? "Complete" : update.state;
+  progressItems.set(key, { element: item, body });
+  for (const [oldest, entry] of progressItems) {
+    if (progressItems.size <= MAX_PROGRESS_ITEMS) break;
+    entry.element.remove();
+    progressItems.delete(oldest);
+  }
 }
 
 function renderTaskNotice(titleText: string, text: string): void {

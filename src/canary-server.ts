@@ -240,7 +240,13 @@ function pumpSubscriber(subscriber: AudioSubscriber): void {
 }
 
 async function serveBrowser(browser: WebSocket): Promise<void> {
-  const gateway = new GatewayWebSocketClient({ url: gatewayUrl, token: gatewayToken! });
+  const gateway = new GatewayWebSocketClient({
+    url: gatewayUrl,
+    token: gatewayToken!,
+    // Task results arrive as events, so a silent gap would leave work looking active
+    // forever. End the page's connection instead: it says so and offers Reconnect.
+    onDisconnect: () => browser.close(1012, "OpenClaw Gateway connection lost"),
+  });
   const unsubscribe = gateway.subscribe((event) => {
     if (browser.readyState === WebSocket.OPEN) browser.send(JSON.stringify({ type: "event", ...event }));
   });
