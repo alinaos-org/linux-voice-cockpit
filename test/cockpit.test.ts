@@ -3,6 +3,8 @@ import { test } from "node:test";
 import {
   CockpitController,
   RealtimeEventBridge,
+  type TaskProgressUpdate,
+  type TranscriptUpdate,
   type GatewayClient,
   type GatewayEvent,
   type RealtimeChannel,
@@ -340,6 +342,112 @@ test("a transcript-only response never opens an utterance", async () => {
   ]);
 
   assert.deepEqual(markers, []);
+});
+
+test("transcript observers receive streaming and completed user and assistant text", async () => {
+  const cockpit = new CockpitController(new FakeGateway());
+  const updates: TranscriptUpdate[] = [];
+  const bridge = new RealtimeEventBridge(
+    cockpit,
+    new FakeChannel(),
+    undefined,
+    { onTranscript: (update) => updates.push(update) },
+  );
+
+  await bridge.handle({
+    type: "conversation.item.input_audio_transcription.delta",
+    item_id: "user-1",
+    delta: "show ",
+  });
+  await bridge.handle({
+    type: "conversation.item.input_audio_transcription.completed",
+    item_id: "user-1",
+    transcript: "show progress",
+  });
+  await bridge.handle({
+    type: "response.output_audio_transcript.delta",
+    item_id: "assistant-1",
+    delta: "Working",
+  });
+  await bridge.handle({
+    type: "response.output_audio_transcript.done",
+    item_id: "assistant-1",
+    transcript: "Working now",
+  });
+
+  assert.deepEqual(updates, [
+    { id: "user-1", role: "user", text: "show ", final: false, append: true },
+    { id: "user-1", role: "user", text: "show progress", final: true, append: false },
+    { id: "assistant-1", role: "assistant", text: "Working", final: false, append: true },
+    { id: "assistant-1", role: "assistant", text: "Working now", final: true, append: false },
+  ]);
+});
+
+test("interrupt stops assistant playback without cancelling active work", async () => {
+  const cockpit = new CockpitController(new FakeGateway());
+  const channel = new FakeChannel();
+  const markers: TurnMarker[] = [];
+  const bridge = new RealtimeEventBridge(
+    cockpit,
+    channel,
+    (marker) => markers.push(marker),
+  );
+  await cockpit.createVoiceSession("agent:main:test");
+  await bridge.handle({ type: "response.output_audio.delta", delta: "audio" });
+
+  bridge.interrupt();
+
+  assert.deepEqual(channel.events, [
+    { type: "response.cancel" },
+    { type: "output_audio_buffer.clear" },
+  ]);
+  assert.deepEqual(markers.map((marker) => marker.type), ["speak.start", "speak.cancel"]);
+  assert.equal(cockpit.state.phase, "listening");
+});
+
+test("active OpenClaw work reports accepted, streaming, and final progress", async () => {
+  const gateway = new FakeGateway();
+  const cockpit = new CockpitController(gateway);
+  const updates: TaskProgressUpdate[] = [];
+  const bridge = new RealtimeEventBridge(
+    cockpit,
+    new FakeChannel(),
+    undefined,
+    { onProgress: (update) => updates.push(update) },
+  );
+  await cockpit.createVoiceSession("agent:main:test");
+  bridge.start();
+  const finishing = bridge.handle({
+    type: "response.function_call_arguments.done",
+    item_id: "item-1",
+    call_id: "call-1",
+    name: "openclaw_agent_consult",
+    arguments: "{\"message\":\"inspect\"}",
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  gateway.emit({
+    event: "chat",
+    payload: {
+      runId: "run-1",
+      state: "streaming",
+      message: { content: [{ type: "text", text: "Reading files" }] },
+    },
+  });
+  gateway.emit({
+    event: "chat",
+    payload: {
+      runId: "run-1",
+      state: "final",
+      message: { content: [{ type: "text", text: "Done" }] },
+    },
+  });
+  await finishing;
+
+  assert.deepEqual(updates, [
+    { runId: "run-1", state: "accepted", text: "Task accepted by OpenClaw" },
+    { runId: "run-1", state: "streaming", text: "Reading files" },
+    { runId: "run-1", state: "final", text: "Done" },
+  ]);
 });
 
 test("WebRTC playback boundaries keep response.done from clipping the media tail", async () => {

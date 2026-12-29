@@ -20,6 +20,26 @@ interface ChatPayload {
   errorMessage?: string;
 }
 
+export interface TranscriptUpdate {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  final: boolean;
+  /** Delta events append to the existing item; completed events replace it. */
+  append: boolean;
+}
+
+export interface TaskProgressUpdate {
+  runId: string;
+  state: string;
+  text?: string;
+}
+
+export interface RealtimeEventObservers {
+  onTranscript?(update: TranscriptUpdate): void;
+  onProgress?(update: TaskProgressUpdate): void;
+}
+
 export class RealtimeEventBridge {
   readonly #buffers = new Map<string, ToolBuffer>();
   readonly #pendingRuns = new Map<string, {
@@ -37,6 +57,7 @@ export class RealtimeEventBridge {
     readonly channel: RealtimeChannel,
     /** Optional turn-marker sink for the desktop audio tap. */
     readonly onTurnMarker?: (marker: TurnMarker) => void,
+    readonly observers: RealtimeEventObservers = {},
   ) {}
 
   start(): void {
@@ -107,7 +128,20 @@ export class RealtimeEventBridge {
         return;
       case "response.output_audio_transcript.delta":
       case "response.audio_transcript.delta":
+        this.emitTranscript(event, "assistant", false, true);
         this.cockpit.setPhase("speaking");
+        return;
+      case "response.output_audio_transcript.done":
+      case "response.audio_transcript.done":
+        this.emitTranscript(event, "assistant", true, false);
+        return;
+      case "conversation.item.input_audio_transcription.delta":
+      case "input_audio_transcription.delta":
+        this.emitTranscript(event, "user", false, true);
+        return;
+      case "conversation.item.input_audio_transcription.completed":
+      case "input_audio_transcription.completed":
+        this.emitTranscript(event, "user", true, false);
         return;
       case "response.done":
         // In WebRTC this can arrive before the remote media tail finishes playing.
@@ -139,6 +173,14 @@ export class RealtimeEventBridge {
     Promise<unknown> {
     const sessionKey = this.requireSessionKey();
     return this.cockpit.gateway.request("talk.client.steer", { sessionKey, text, mode });
+  }
+
+  /** Stop current assistant playback without cancelling the bound OpenClaw task. */
+  interrupt(): void {
+    this.channel.send({ type: "response.cancel" });
+    this.channel.send({ type: "output_audio_buffer.clear" });
+    this.cancelSpeaking();
+    this.cockpit.setPhase("listening");
   }
 
   /** Opens an utterance on the first audio delta of a response. Idempotent thereafter. */
@@ -235,6 +277,7 @@ export class RealtimeEventBridge {
     const runId = accepted.runId ?? accepted.idempotencyKey;
     if (!runId) throw new Error("OpenClaw did not return a run id");
     this.cockpit.setActiveTool(tool.callId, runId);
+    this.observers.onProgress?.({ runId, state: "accepted", text: "Task accepted by OpenClaw" });
 
     return new Promise((resolve, reject) => {
       this.#pendingRuns.set(runId, { callId: tool.callId, resolve, reject });
@@ -248,15 +291,38 @@ export class RealtimeEventBridge {
     const pending = this.#pendingRuns.get(payload.runId);
     if (!pending) return;
 
+    const text = this.extractText(payload.message);
+    this.observers.onProgress?.({
+      runId: payload.runId,
+      state: payload.state ?? "running",
+      ...(typeof text === "string" && text ? { text } : {}),
+    });
+
     if (payload.state === "final") {
       this.#pendingRuns.delete(payload.runId);
       this.cockpit.setActiveTool(null, null);
-      pending.resolve(this.extractText(payload.message));
+      pending.resolve(text);
     } else if (payload.state === "aborted" || payload.state === "error") {
       this.#pendingRuns.delete(payload.runId);
       this.cockpit.setActiveTool(null, null);
       pending.reject(new Error(payload.errorMessage ?? `OpenClaw run ${payload.state}`));
     }
+  }
+
+  private emitTranscript(
+    event: Record<string, unknown>,
+    role: TranscriptUpdate["role"],
+    final: boolean,
+    append: boolean,
+  ): void {
+    const text = this.string(final ? event.transcript : event.delta)
+      ?? this.string(event.text)
+      ?? "";
+    if (!text) return;
+    const id = this.string(event.item_id)
+      ?? this.string(event.response_id)
+      ?? `${role}-current`;
+    this.observers.onTranscript?.({ id, role, text, final, append });
   }
 
   private submitToolResult(callId: string, output: unknown): void {

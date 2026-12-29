@@ -13,6 +13,7 @@ export class WebRtcTransport implements RealtimeChannel {
   #peer: RTCPeerConnection | null = null;
   #channel: RTCDataChannel | null = null;
   #media: MediaStream | null = null;
+  #microphoneEnabled = true;
 
   constructor(readonly callbacks: WebRtcTransportCallbacks) {}
 
@@ -40,7 +41,10 @@ export class WebRtcTransport implements RealtimeChannel {
         },
       }), timeoutMs, "Microphone access");
       this.callbacks.onMicrophoneState?.("granted");
-      for (const track of this.#media.getAudioTracks()) peer.addTrack(track, this.#media);
+      for (const track of this.#media.getAudioTracks()) {
+        track.enabled = this.#microphoneEnabled;
+        peer.addTrack(track, this.#media);
+      }
 
       const channel = peer.createDataChannel("oai-events");
       this.#channel = channel;
@@ -79,6 +83,11 @@ export class WebRtcTransport implements RealtimeChannel {
       throw new Error("Realtime event channel is not open");
     }
     this.#channel.send(JSON.stringify(event));
+  }
+
+  setMicrophoneEnabled(enabled: boolean): void {
+    this.#microphoneEnabled = enabled;
+    for (const track of this.#media?.getAudioTracks() ?? []) track.enabled = enabled;
   }
 
   close(): void {

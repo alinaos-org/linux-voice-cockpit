@@ -50,6 +50,7 @@ const assets = new Map<string, { path: string; type: string }>([
   ["/cockpit-controller.js", { path: `${root}/dist/src/cockpit-controller.js`, type: "text/javascript; charset=utf-8" }],
   ["/realtime-event-bridge.js", { path: `${root}/dist/src/realtime-event-bridge.js`, type: "text/javascript; charset=utf-8" }],
   ["/webrtc-transport.js", { path: `${root}/dist/src/webrtc-transport.js`, type: "text/javascript; charset=utf-8" }],
+  ["/timeouts.js", { path: `${root}/dist/src/timeouts.js`, type: "text/javascript; charset=utf-8" }],
   ["/audio-tap.js", { path: `${root}/dist/src/audio-tap.js`, type: "text/javascript; charset=utf-8" }],
   ["/desktop-audio-protocol.js", { path: `${root}/dist/src/desktop-audio-protocol.js`, type: "text/javascript; charset=utf-8" }],
   ["/audio-tap-worklet.js", { path: `${root}/static/audio-tap-worklet.js`, type: "text/javascript; charset=utf-8" }],
