@@ -72,6 +72,7 @@ boundary is not a claim that the prototype has received an independent security 
 
 ## Documentation
 
+- [Security threat model](docs/security-threat-model.md)
 - [Desktop audio protocol](docs/desktop-audio-protocol.md)
 - [Live Linux canary and acceptance criteria](docs/live-linux-canary.md)
 - [Third-party realtime integration](docs/gpt-live-third-party-integration.md)

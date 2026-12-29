@@ -137,6 +137,9 @@ Linear: completes the new implementation evidence behind CON-197 and informs CON
 
 Goal: decide boundaries before opening the microphone or Tailscale endpoint in new code.
 
+The normative authentication, secret-storage, remote-access, file-transfer, and logging
+decisions are recorded in the [security threat model](security-threat-model.md).
+
 - Write ADRs for Tauri + background service, WebRTC ownership, Gateway client ownership,
   local IPC, state persistence, UI sharing, and PWA-first mobile.
 - Define the typed cockpit state/event protocol before implementing Agentic Desktop or phone
