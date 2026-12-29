@@ -6,6 +6,7 @@ export interface WebRtcTransportCallbacks {
   onRemoteStream?(stream: MediaStream): void;
   onConnectionState?(state: RTCPeerConnectionState): void;
   onMicrophoneState?(state: "requesting" | "granted"): void;
+  onDataChannelOpen?(): void;
   timeoutMs?: number;
 }
 
@@ -48,6 +49,7 @@ export class WebRtcTransport implements RealtimeChannel {
 
       const channel = peer.createDataChannel("oai-events");
       this.#channel = channel;
+      channel.addEventListener("open", () => this.callbacks.onDataChannelOpen?.());
       channel.addEventListener("message", (event) => {
         void this.callbacks.onEvent(String(event.data));
       });

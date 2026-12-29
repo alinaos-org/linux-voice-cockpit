@@ -405,6 +405,59 @@ test("interrupt stops assistant playback without cancelling active work", async 
   assert.equal(cockpit.state.phase, "listening");
 });
 
+test("interrupt is a no-op when no assistant response or playback is active", async () => {
+  const cockpit = new CockpitController(new FakeGateway());
+  const channel = new FakeChannel();
+  const bridge = new RealtimeEventBridge(cockpit, channel);
+  await cockpit.createVoiceSession("agent:main:test");
+  cockpit.setPhase("thinking");
+
+  assert.equal(bridge.interrupt(), false);
+  assert.deepEqual(channel.events, []);
+  assert.equal(cockpit.state.phase, "thinking");
+});
+
+test("interrupt availability follows the actual response lifecycle", async () => {
+  const cockpit = new CockpitController(new FakeGateway());
+  const availability: boolean[] = [];
+  const bridge = new RealtimeEventBridge(cockpit, new FakeChannel(), undefined, {
+    onInterruptibleChange: (value) => availability.push(value),
+  });
+
+  await bridge.handle({ type: "response.created" });
+  await bridge.handle({ type: "response.done" });
+
+  assert.deepEqual(availability, [true, false]);
+  assert.equal(bridge.interruptible, false);
+});
+
+test("user transcription is enabled and verified from the session acknowledgement", async () => {
+  const cockpit = new CockpitController(new FakeGateway());
+  const channel = new FakeChannel();
+  const states: string[] = [];
+  const bridge = new RealtimeEventBridge(cockpit, channel, undefined, {
+    onTranscriptionState: (state) => states.push(state),
+  });
+
+  bridge.enableInputTranscription();
+  await bridge.handle({
+    type: "session.updated",
+    session: {
+      type: "realtime",
+      audio: { input: { transcription: { model: "gpt-4o-mini-transcribe" } } },
+    },
+  });
+
+  assert.deepEqual(channel.events, [{
+    type: "session.update",
+    session: {
+      type: "realtime",
+      audio: { input: { transcription: { model: "gpt-4o-mini-transcribe" } } },
+    },
+  }]);
+  assert.deepEqual(states, ["enabling", "enabled"]);
+});
+
 test("active OpenClaw work reports accepted, streaming, and final progress", async () => {
   const gateway = new FakeGateway();
   const cockpit = new CockpitController(gateway);

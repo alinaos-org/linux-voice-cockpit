@@ -43,7 +43,8 @@ stores. Do not put tokens in committed files.
 | `OPENCLAW_GATEWAY_URL` | Gateway WebSocket endpoint; defaults to the local gateway |
 | `COCKPIT_REALTIME_MODEL` | Optional model preference passed to `talk.client.create` |
 | `COCKPIT_REALTIME_VOICE` | Optional voice preference passed to `talk.client.create` |
-| `COCKPIT_SESSION_KEY` | The one session admitted by the canary proxy |
+| `COCKPIT_SESSION_KEYS` | Comma-separated session allowlist shown in the selector (up to 32) |
+| `COCKPIT_SESSION_KEY` | Backward-compatible single-session allowlist |
 | `COCKPIT_PORT` | Local canary port; default `4280` |
 
 ```sh
@@ -52,7 +53,7 @@ npm run canary
 ```
 
 Open the loopback address printed by the service on the same machine and select
-**Start microphone**. The only supported admission path is OpenClaw Gateway
+**Connect session**. The only supported admission path is OpenClaw Gateway
 Talk: the gateway returns an ephemeral Realtime credential and the browser uses
 it for the WebRTC SDP exchange. The gateway's provider configuration determines
 credential selection and billing. This project does not claim a particular

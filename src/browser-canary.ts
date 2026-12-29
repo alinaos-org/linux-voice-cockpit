@@ -1,4 +1,5 @@
 import { AudioTap } from "./audio-tap.js";
+import { permitsGlobalShortcut } from "./browser-interactions.js";
 import { CockpitController } from "./cockpit-controller.js";
 import {
   RealtimeEventBridge,
@@ -21,30 +22,69 @@ type MicrophoneMode = "ptt" | "continuous";
 const CONTROL_TIMEOUT_MS = 15_000;
 
 class LocalGatewayProxy implements GatewayClient {
-  readonly #socket = new WebSocket(
-    (location.protocol === "https:" ? "wss" : "ws") + "://" + location.host + "/control",
-  );
   readonly #pending = new Map<string, PendingLocalRequest>();
   readonly #listeners = new Set<(event: GatewayEvent) => void>();
   readonly #controlListeners = new Set<(action: "start" | "stop") => void>();
   readonly #connectionListeners = new Set<(state: LocalConnectionState, detail?: string) => void>();
-  readonly ready: Promise<BrowserConfiguration>;
+  #socket: WebSocket | null = null;
+  #ready: Promise<BrowserConfiguration>;
   #connectionState: LocalConnectionState = "connecting";
 
   constructor() {
-    this.ready = new Promise((resolve, reject) => {
+    this.#ready = this.open();
+  }
+
+  get ready(): Promise<BrowserConfiguration> {
+    return this.#ready;
+  }
+
+  reconnect(): Promise<BrowserConfiguration> {
+    const previous = this.#socket;
+    this.#socket = null;
+    this.rejectPending(new Error("Local control connection is reconnecting"));
+    if (previous && previous.readyState < WebSocket.CLOSING) {
+      previous.close(1000, "browser reconnect");
+    }
+    this.#ready = this.open();
+    return this.#ready;
+  }
+
+  private open(): Promise<BrowserConfiguration> {
+    this.emitConnection("connecting");
+    const socket = new WebSocket(
+      `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/control`,
+    );
+    this.#socket = socket;
+    return new Promise((resolve, reject) => {
       let settled = false;
-      const readyTimer = setTimeout(() => {
+      let disconnected = false;
+      const reportDisconnected = (error: Error) => {
+        if (disconnected || this.#socket !== socket) return;
+        disconnected = true;
+        this.emitConnection("disconnected", error.message);
+      };
+      const failReady = (error: Error) => {
+        if (settled) return;
         settled = true;
-        this.emitConnection("disconnected", "Local control handshake timed out");
-        reject(new Error("Local control WebSocket handshake timed out after " + CONTROL_TIMEOUT_MS + "ms"));
+        clearTimeout(readyTimer);
+        reject(error);
+      };
+      const readyTimer = setTimeout(() => {
+        const error = new Error(`Local control WebSocket handshake timed out after ${CONTROL_TIMEOUT_MS}ms`);
+        failReady(error);
+        reportDisconnected(error);
+        socket.close(1000, "handshake timeout");
       }, CONTROL_TIMEOUT_MS);
-      this.#socket.addEventListener("message", (event) => {
+      socket.addEventListener("message", (event) => {
+        if (this.#socket !== socket) return;
         let frame: Record<string, unknown>;
         try {
           frame = JSON.parse(String(event.data)) as Record<string, unknown>;
         } catch {
-          reject(new Error("Local control WebSocket returned an invalid response"));
+          const error = new Error("Local control WebSocket returned an invalid response");
+          failReady(error);
+          reportDisconnected(error);
+          socket.close(1002, "invalid control response");
           return;
         }
         if (frame.type === "ready") {
@@ -59,11 +99,10 @@ class LocalGatewayProxy implements GatewayClient {
           return;
         }
         if (frame.type === "fatal") {
-          settled = true;
-          clearTimeout(readyTimer);
           const message = String(frame.error ?? "Local control proxy failed");
-          this.emitConnection("disconnected", message);
-          reject(new Error(message));
+          const error = new Error(message);
+          failReady(error);
+          reportDisconnected(error);
           return;
         }
         if (frame.type === "event" && typeof frame.event === "string") {
@@ -80,42 +119,46 @@ class LocalGatewayProxy implements GatewayClient {
         if (frame.ok) pending.resolve(frame.payload);
         else pending.reject(new Error(String(frame.error ?? "Local control request failed")));
       });
-      this.#socket.addEventListener("error", () => {
-        settled = true;
-        clearTimeout(readyTimer);
-        this.emitConnection("disconnected", "Local control connection failed");
-        reject(new Error("Local control WebSocket connection failed"));
+      socket.addEventListener("error", () => {
+        if (this.#socket !== socket) return;
+        const error = new Error("Local control WebSocket connection failed");
+        failReady(error);
+        reportDisconnected(error);
       }, { once: true });
-      this.#socket.addEventListener("close", (event) => {
-        const reason = event.reason ? ": " + event.reason : "";
-        const error = new Error("Local control WebSocket closed (" + event.code + ")" + reason);
-        if (!settled) reject(error);
+      socket.addEventListener("close", (event) => {
+        if (this.#socket !== socket) return;
+        const reason = event.reason ? `: ${event.reason}` : "";
+        const error = new Error(`Local control WebSocket closed (${event.code})${reason}`);
+        failReady(error);
         clearTimeout(readyTimer);
-        this.emitConnection("disconnected", error.message);
-        for (const pending of this.#pending.values()) pending.reject(error);
-        for (const pending of this.#pending.values()) clearTimeout(pending.timer);
-        this.#pending.clear();
+        this.#socket = null;
+        if (!disconnected) {
+          disconnected = true;
+          this.emitConnection("disconnected", error.message);
+        }
+        this.rejectPending(error);
       });
     });
   }
 
   async request<T>(method: string, params: Record<string, unknown>): Promise<T> {
     await this.ready;
-    if (this.#socket.readyState !== WebSocket.OPEN) {
+    const socket = this.#socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
       throw new Error("Local control connection is not open. Reconnect and try again.");
     }
     const id = crypto.randomUUID();
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pending.delete(id);
-        reject(new Error("Local control request timed out: " + method));
+        reject(new Error(`Local control request timed out: ${method}`));
       }, CONTROL_TIMEOUT_MS);
       this.#pending.set(id, {
         resolve: (value) => resolve(value as T),
         reject,
         timer,
       });
-      this.#socket.send(JSON.stringify({ id, method, params }));
+      socket.send(JSON.stringify({ id, method, params }));
     });
   }
 
@@ -137,8 +180,9 @@ class LocalGatewayProxy implements GatewayClient {
 
   async publishState(state: Readonly<CockpitState>): Promise<void> {
     await this.ready;
-    if (this.#socket.readyState !== WebSocket.OPEN) return;
-    this.#socket.send(JSON.stringify({
+    const socket = this.#socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({
       type: "state",
       state: {
         phase: state.phase,
@@ -152,23 +196,39 @@ class LocalGatewayProxy implements GatewayClient {
     }));
   }
 
+  /**
+   * Audio and turn markers share this one socket deliberately: WebSocket orders data
+   * messages per connection regardless of type, so speak.end cannot overtake the last
+   * audio frame of its utterance and clip the final word.
+   */
   publishAudioFrame(frame: ArrayBuffer): void {
-    if (this.#socket.readyState !== WebSocket.OPEN) return;
+    if (this.#socket?.readyState !== WebSocket.OPEN) return;
     this.#socket.send(frame);
   }
 
   publishTurnMarker(marker: TurnMarker): void {
-    if (this.#socket.readyState !== WebSocket.OPEN) return;
+    if (this.#socket?.readyState !== WebSocket.OPEN) return;
     this.#socket.send(JSON.stringify({ type: "turn", marker }));
   }
 
   close(): void {
-    this.#socket.close(1000, "page shutdown");
+    const socket = this.#socket;
+    this.#socket = null;
+    socket?.close(1000, "page shutdown");
+    this.rejectPending(new Error("Local control connection closed"));
   }
 
   private emitConnection(state: LocalConnectionState, detail?: string): void {
     this.#connectionState = state;
     for (const listener of this.#connectionListeners) listener(state, detail);
+  }
+
+  private rejectPending(error: Error): void {
+    for (const pending of this.#pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this.#pending.clear();
   }
 }
 
@@ -178,7 +238,7 @@ const status = required<HTMLElement>("status");
 const detail = required<HTMLElement>("detail");
 const statusPanel = required<HTMLElement>("status-panel");
 const connectionState = required<HTMLElement>("connection-state");
-const session = required<HTMLInputElement>("session");
+const session = required<HTMLSelectElement>("session");
 const start = required<HTMLButtonElement>("start");
 const stop = required<HTMLButtonElement>("stop");
 const reconnect = required<HTMLButtonElement>("reconnect");
@@ -206,13 +266,18 @@ const seenProgress = new Set<string>();
 
 let transport: WebRtcTransport | null = null;
 let bridge: RealtimeEventBridge | null = null;
+let configuration: BrowserConfiguration | null = null;
+let gatewayConnected = false;
 let startInFlight = false;
 let pageClosing = false;
+let replyInterruptible = false;
 let microphoneMode: MicrophoneMode = "ptt";
 let microphoneMuted = false;
 let pushToTalkPressed = false;
 
 function onTurnMarker(marker: TurnMarker): void {
+  // Marker first, then arm. speak.start must reach the socket ahead of the utterance's
+  // first audio frame, and arming is what starts producing those frames.
   gateway.publishTurnMarker(marker);
   if (marker.type === "speak.start") audioTap.arm(marker.id);
   else if (marker.type === "speak.end" || marker.type === "speak.cancel") audioTap.disarm();
@@ -228,12 +293,13 @@ cockpit.subscribe((state) => {
   statusPanel.dataset.tone = state.phase === "error" ? "error" : "neutral";
 
   const sessionActive = state.phase !== "idle" && state.phase !== "error";
-  start.disabled = startInFlight || sessionActive;
+  start.disabled = startInFlight || sessionActive || !gatewayConnected
+    || !configuration || !session.value;
   session.disabled = startInFlight || sessionActive;
   stop.disabled = !sessionActive && !startInFlight;
   steer.disabled = !sessionActive;
   cancel.disabled = !state.activeRunId;
-  interrupt.disabled = !sessionActive || state.phase === "connecting";
+  interrupt.disabled = !sessionActive || !replyInterruptible;
   mute.disabled = !sessionActive;
   pushToTalk.disabled = !sessionActive || microphoneMode !== "ptt";
   reconnect.classList.toggle("hidden", state.phase !== "error");
@@ -243,7 +309,12 @@ cockpit.subscribe((state) => {
   });
 });
 
+void gateway.ready.then((next) => applyConfiguration(next)).catch(() => {
+  // The connection-state listener presents the recovery action.
+});
+
 gateway.onConnection((state, connectionDetail) => {
+  gatewayConnected = state === "connected";
   connectionState.dataset.state = state;
   connectionState.textContent = state === "connected"
     ? "Gateway connected"
@@ -256,12 +327,25 @@ gateway.onConnection((state, connectionDetail) => {
 
 start.addEventListener("click", () => void startVoice());
 stop.addEventListener("click", () => void teardown());
-reconnect.addEventListener("click", () => {
+reconnect.addEventListener("click", () => void reconnectGateway());
+
+async function reconnectGateway(): Promise<void> {
+  const selectedSession = session.value;
   connectionState.dataset.state = "connecting";
   connectionState.textContent = "Gateway reconnecting";
   reconnect.disabled = true;
-  location.reload();
-});
+  await teardown(false);
+  try {
+    const next = await gateway.reconnect();
+    applyConfiguration(next, selectedSession);
+    cockpit.stop();
+    announce("Gateway reconnected; transcript and progress preserved");
+  } catch (error) {
+    cockpit.fail(error);
+  } finally {
+    reconnect.disabled = false;
+  }
+}
 gateway.onControl((action) => {
   if (action === "start") void startVoice();
   else void teardown();
@@ -275,15 +359,17 @@ async function startVoice(): Promise<void> {
   start.disabled = true;
   stop.disabled = false;
   try {
-    const configuration = await gateway.ready;
-    await connectVoice(configuration.realtime);
+    const activeConfiguration = configuration ?? await gateway.ready;
+    applyConfiguration(activeConfiguration, session.value);
+    await connectVoice(activeConfiguration.realtime);
   } catch (error) {
     cockpit.fail(describeStartError(error));
     await teardown(false);
   } finally {
     startInFlight = false;
     const state = cockpit.state;
-    start.disabled = state.phase !== "idle" && state.phase !== "error";
+    start.disabled = !gatewayConnected || !configuration || !session.value
+      || (state.phase !== "idle" && state.phase !== "error");
   }
 }
 
@@ -307,7 +393,7 @@ async function connectVoice(preference: { model: string; voice: string }): Promi
         cockpit.setPhase("listening");
       }
       if (state === "failed" || state === "disconnected") {
-        cockpit.fail("WebRTC " + state + ". Reconnect the session to continue.");
+        cockpit.fail(`WebRTC ${state}. Reconnect the session to continue.`);
       }
     },
     onMicrophoneState: (state) => {
@@ -317,12 +403,25 @@ async function connectVoice(preference: { model: string; voice: string }): Promi
         renderStatus("Microphone ready", "Access granted. Establishing the secure realtime audio connection.");
       }
     },
+    onDataChannelOpen: () => {
+      try {
+        activeBridge.enableInputTranscription();
+      } catch (error) {
+        cockpit.fail(error);
+      }
+    },
   });
   transport = nextTransport;
   applyMicrophoneState();
   activeBridge = new RealtimeEventBridge(cockpit, nextTransport, onTurnMarker, {
     onTranscript: renderTranscriptUpdate,
     onProgress: renderProgressUpdate,
+    onInterruptibleChange: (interruptibleNow) => {
+      replyInterruptible = interruptibleNow;
+      const sessionActive = cockpit.state.phase !== "idle" && cockpit.state.phase !== "error";
+      interrupt.disabled = !sessionActive || !replyInterruptible;
+    },
+    onTranscriptionState: renderTranscriptionState,
   });
   bridge = activeBridge;
   bridge.start();
@@ -364,8 +463,7 @@ interrupt.addEventListener("click", interruptReply);
 function interruptReply(): void {
   if (!bridge || interrupt.disabled) return;
   try {
-    bridge.interrupt();
-    announce("Assistant reply interrupted");
+    if (bridge.interrupt()) announce("Assistant reply interrupted");
   } catch (error) {
     cockpit.fail(error);
   }
@@ -398,7 +496,7 @@ pushToTalk.addEventListener("pointercancel", () => setPushToTalk(false));
 pushToTalk.addEventListener("lostpointercapture", () => setPushToTalk(false));
 
 document.addEventListener("keydown", (event) => {
-  if (isTypingTarget(event.target)) return;
+  if (!permitsGlobalShortcut(event.target)) return;
   if (event.code === "Space" && !event.repeat) {
     event.preventDefault();
     setPushToTalk(true);
@@ -411,7 +509,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 document.addEventListener("keyup", (event) => {
-  if (event.code !== "Space" || isTypingTarget(event.target)) return;
+  if (event.code !== "Space" || !permitsGlobalShortcut(event.target)) return;
   event.preventDefault();
   setPushToTalk(false);
 });
@@ -442,6 +540,10 @@ window.addEventListener("pagehide", () => {
 
 async function teardown(reset = true): Promise<void> {
   pushToTalkPressed = false;
+  replyInterruptible = false;
+  interrupt.disabled = true;
+  // stop() first: it emits speak.cancel for an open utterance, and that marker has to go
+  // out while the tap and socket are still live.
   bridge?.stop();
   bridge = null;
   await audioTap.detach();
@@ -478,7 +580,7 @@ function renderTranscriptUpdate(update: TranscriptUpdate): void {
 }
 
 function renderProgressUpdate(update: TaskProgressUpdate): void {
-  const key = update.runId + ":" + update.state + ":" + (update.text ?? "");
+  const key = `${update.runId}:${update.state}:${update.text ?? ""}`;
   if (seenProgress.has(key)) return;
   seenProgress.add(key);
   progressEmpty.classList.add("hidden");
@@ -492,7 +594,7 @@ function renderProgressUpdate(update: TaskProgressUpdate): void {
   copy.className = "progress-copy";
   const title = document.createElement("strong");
   title.textContent = update.state;
-  copy.append(title, document.createTextNode(update.text ?? "Run " + update.runId));
+  copy.append(title, document.createTextNode(update.text ?? `Run ${update.runId}`));
   item.append(icon, copy);
   progressList.prepend(item);
   while (progressList.children.length > 8) progressList.lastElementChild?.remove();
@@ -501,15 +603,41 @@ function renderProgressUpdate(update: TaskProgressUpdate): void {
 
 function renderTaskNotice(titleText: string, text: string): void {
   renderProgressUpdate({
-    runId: "local-" + Date.now(),
+    runId: `local-${Date.now()}`,
     state: titleText,
     text,
   });
 }
 
+function renderTranscriptionState(state: "enabling" | "enabled" | "unavailable"): void {
+  transcriptStatus.dataset.state = state;
+  transcriptStatus.textContent = state === "enabled"
+    ? "User transcription on"
+    : state === "enabling"
+      ? "Enabling user transcription…"
+      : "User transcription unavailable — check Realtime configuration";
+}
+
+function applyConfiguration(next: BrowserConfiguration, preferredSession?: string): void {
+  configuration = next;
+  session.replaceChildren();
+  for (const available of next.sessions) {
+    const option = document.createElement("option");
+    option.value = available.key;
+    option.textContent = available.label;
+    session.append(option);
+  }
+  if (preferredSession && next.sessions.some(({ key }) => key === preferredSession)) {
+    session.value = preferredSession;
+  }
+  const state = cockpit.state;
+  const sessionActive = state.phase !== "idle" && state.phase !== "error";
+  start.disabled = startInFlight || sessionActive || !gatewayConnected || !session.value;
+}
+
 function required<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
-  if (!element) throw new Error("Missing #" + id);
+  if (!element) throw new Error(`Missing #${id}`);
   return element as T;
 }
 
@@ -524,13 +652,6 @@ function announce(message: string): void {
   requestAnimationFrame(() => {
     shortcutAnnouncement.textContent = message;
   });
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return target instanceof HTMLInputElement
-    || target instanceof HTMLTextAreaElement
-    || target instanceof HTMLSelectElement
-    || (target instanceof HTMLElement && target.isContentEditable);
 }
 
 function describeStartError(error: unknown): Error {
@@ -549,6 +670,6 @@ function describeStartError(error: unknown): Error {
     case "OverconstrainedError":
       return new Error("The selected microphone cannot satisfy the requested audio settings.");
     default:
-      return new Error("Microphone request failed (" + error.name + "): " + error.message);
+      return new Error(`Microphone request failed (${error.name}): ${error.message}`);
   }
 }

@@ -23,7 +23,8 @@ const host = process.env.COCKPIT_HOST ?? "127.0.0.1";
 const port = Number(process.env.COCKPIT_PORT ?? "4280");
 const gatewayUrl = process.env.OPENCLAW_GATEWAY_URL ?? "ws://127.0.0.1:18789";
 const gatewayToken = process.env.OPENCLAW_GATEWAY_TOKEN?.trim();
-const sessionKey = process.env.COCKPIT_SESSION_KEY?.trim() ?? "agent:main:project:linux-voice-cockpit";
+const sessionKeys = configuredSessionKeys();
+const allowedSessionKeys = new Set(sessionKeys);
 const allowedMethods = new Set([
   "talk.catalog",
   "talk.client.create",
@@ -35,6 +36,7 @@ const browserConfiguration: BrowserConfiguration = {
     model: preference("COCKPIT_REALTIME_MODEL", "gpt-realtime-2.1"),
     voice: preference("COCKPIT_REALTIME_VOICE", "marin"),
   },
+  sessions: sessionKeys.map((key) => ({ key, label: key })),
 };
 const statePath = process.env.COCKPIT_STATE_PATH
   ?? `${process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 1000}`}/linux-voice-cockpit.json`;
@@ -47,6 +49,7 @@ const contentSecurityPolicy = cockpitContentSecurityPolicy();
 const assets = new Map<string, { path: string; type: string }>([
   ["/", { path: `${root}/static/canary.html`, type: "text/html; charset=utf-8" }],
   ["/canary.js", { path: `${root}/dist/src/browser-canary.js`, type: "text/javascript; charset=utf-8" }],
+  ["/browser-interactions.js", { path: `${root}/dist/src/browser-interactions.js`, type: "text/javascript; charset=utf-8" }],
   ["/cockpit-controller.js", { path: `${root}/dist/src/cockpit-controller.js`, type: "text/javascript; charset=utf-8" }],
   ["/realtime-event-bridge.js", { path: `${root}/dist/src/realtime-event-bridge.js`, type: "text/javascript; charset=utf-8" }],
   ["/webrtc-transport.js", { path: `${root}/dist/src/webrtc-transport.js`, type: "text/javascript; charset=utf-8" }],
@@ -336,6 +339,17 @@ function preference(name: string, fallback: string): string {
   return process.env[name]?.trim().slice(0, 120) || fallback;
 }
 
+function configuredSessionKeys(): string[] {
+  const configured = process.env.COCKPIT_SESSION_KEYS
+    ?? process.env.COCKPIT_SESSION_KEY
+    ?? "agent:main:project:linux-voice-cockpit";
+  const keys = [...new Set(configured.split(",").map((key) => key.trim()).filter(Boolean))];
+  if (keys.length === 0 || keys.length > 32 || keys.some((key) => key.length > 240)) {
+    throw new Error("COCKPIT_SESSION_KEYS must contain 1 to 32 comma-separated session keys");
+  }
+  return keys;
+}
+
 function isLoopback(address: string | undefined): boolean {
   return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
 }
@@ -382,7 +396,8 @@ function assertAllowedRequest(request: LocalRequest): void {
     throw new Error(`Local control method is not allowed: ${request.method}`);
   }
   if (request.method === "talk.catalog") return;
-  if (request.params?.sessionKey !== sessionKey) {
+  if (typeof request.params?.sessionKey !== "string"
+    || !allowedSessionKeys.has(request.params.sessionKey)) {
     throw new Error("Local control request targeted an unauthorized OpenClaw session");
   }
 }

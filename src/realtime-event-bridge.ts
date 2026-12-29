@@ -38,6 +38,8 @@ export interface TaskProgressUpdate {
 export interface RealtimeEventObservers {
   onTranscript?(update: TranscriptUpdate): void;
   onProgress?(update: TaskProgressUpdate): void;
+  onInterruptibleChange?(interruptible: boolean): void;
+  onTranscriptionState?(state: "enabling" | "enabled" | "unavailable"): void;
 }
 
 export class RealtimeEventBridge {
@@ -50,7 +52,9 @@ export class RealtimeEventBridge {
   #unsubscribe: (() => void) | null = null;
   #markerId = 0;
   #speakingId: number | null = null;
+  #responseActive = false;
   #remotePlaybackEventsSeen = false;
+  #transcriptionRequested = false;
 
   constructor(
     readonly cockpit: CockpitController,
@@ -75,7 +79,30 @@ export class RealtimeEventBridge {
     }
     this.#pendingRuns.clear();
     this.#buffers.clear();
+    this.setResponseActive(false);
     this.cockpit.setActiveTool(null, null);
+  }
+
+  get interruptible(): boolean {
+    return this.#responseActive || this.#speakingId !== null;
+  }
+
+  /** Enable user-speech transcription and require the provider to acknowledge it. */
+  enableInputTranscription(model = "gpt-4o-mini-transcribe"): void {
+    this.#transcriptionRequested = true;
+    this.observers.onTranscriptionState?.("enabling");
+    try {
+      this.channel.send({
+        type: "session.update",
+        session: {
+          type: "realtime",
+          audio: { input: { transcription: { model } } },
+        },
+      });
+    } catch (error) {
+      this.observers.onTranscriptionState?.("unavailable");
+      throw error;
+    }
   }
 
   async handle(raw: string | Record<string, unknown>): Promise<void> {
@@ -84,7 +111,14 @@ export class RealtimeEventBridge {
 
     switch (event.type) {
       case "session.created":
+        this.cockpit.setPhase("listening");
+        return;
       case "session.updated":
+        if (this.#transcriptionRequested) {
+          this.observers.onTranscriptionState?.(
+            this.hasInputTranscription(event.session) ? "enabled" : "unavailable",
+          );
+        }
         this.cockpit.setPhase("listening");
         return;
       case "input_audio_buffer.speech_started":
@@ -99,6 +133,7 @@ export class RealtimeEventBridge {
         this.cockpit.setPhase("thinking");
         return;
       case "response.created":
+        this.setResponseActive(true);
         this.cockpit.setPhase("thinking");
         return;
       case "output_audio_buffer.started":
@@ -106,6 +141,7 @@ export class RealtimeEventBridge {
         // are the authoritative boundaries when present and align the tap with what the
         // user actually hears, including the peer connection's jitter-buffer tail.
         this.#remotePlaybackEventsSeen = true;
+        this.setResponseActive(true);
         this.startSpeaking();
         this.cockpit.setPhase("speaking");
         return;
@@ -123,11 +159,13 @@ export class RealtimeEventBridge {
       case "response.audio.delta":
         // WebSocket-style providers carry audio as data events. Keep this as a fallback
         // for those transports; WebRTC normally uses output_audio_buffer.* above.
+        this.setResponseActive(true);
         this.startSpeaking();
         this.cockpit.setPhase("speaking");
         return;
       case "response.output_audio_transcript.delta":
       case "response.audio_transcript.delta":
+        this.setResponseActive(true);
         this.emitTranscript(event, "assistant", false, true);
         this.cockpit.setPhase("speaking");
         return;
@@ -144,6 +182,7 @@ export class RealtimeEventBridge {
         this.emitTranscript(event, "user", true, false);
         return;
       case "response.done":
+        this.setResponseActive(false);
         // In WebRTC this can arrive before the remote media tail finishes playing.
         // output_audio_buffer.stopped owns the close once playback events are observed.
         if (!this.#remotePlaybackEventsSeen) {
@@ -152,6 +191,7 @@ export class RealtimeEventBridge {
         }
         return;
       case "response.cancelled":
+        this.setResponseActive(false);
         this.cancelSpeaking();
         this.cockpit.setPhase("listening");
         return;
@@ -175,18 +215,22 @@ export class RealtimeEventBridge {
     return this.cockpit.gateway.request("talk.client.steer", { sessionKey, text, mode });
   }
 
-  /** Stop current assistant playback without cancelling the bound OpenClaw task. */
-  interrupt(): void {
-    this.channel.send({ type: "response.cancel" });
-    this.channel.send({ type: "output_audio_buffer.clear" });
+  /** Stop an active assistant response/playback without cancelling OpenClaw work. */
+  interrupt(): boolean {
+    if (!this.interruptible) return false;
+    if (this.#responseActive) this.channel.send({ type: "response.cancel" });
+    if (this.#speakingId !== null) this.channel.send({ type: "output_audio_buffer.clear" });
+    this.setResponseActive(false);
     this.cancelSpeaking();
     this.cockpit.setPhase("listening");
+    return true;
   }
 
   /** Opens an utterance on the first audio delta of a response. Idempotent thereafter. */
   private startSpeaking(): void {
     if (this.#speakingId !== null) return;
     this.#speakingId = this.nextMarkerId();
+    this.notifyInterruptible();
     this.emit({ type: "speak.start", id: this.#speakingId, t: Date.now() });
   }
 
@@ -194,6 +238,7 @@ export class RealtimeEventBridge {
     const id = this.#speakingId;
     if (id === null) return;
     this.#speakingId = null;
+    this.notifyInterruptible();
     this.emit({ type: "speak.end", id, t: Date.now() });
   }
 
@@ -201,7 +246,18 @@ export class RealtimeEventBridge {
     const id = this.#speakingId;
     if (id === null) return;
     this.#speakingId = null;
+    this.notifyInterruptible();
     this.emit({ type: "speak.cancel", id, t: Date.now() });
+  }
+
+  private setResponseActive(active: boolean): void {
+    if (this.#responseActive === active) return;
+    this.#responseActive = active;
+    this.notifyInterruptible();
+  }
+
+  private notifyInterruptible(): void {
+    this.observers.onInterruptibleChange?.(this.interruptible);
   }
 
   private emitMarker(type: "listen.start" | "listen.stop"): void {
@@ -369,6 +425,15 @@ export class RealtimeEventBridge {
       if (typeof message === "string") return message;
     }
     return "Realtime provider error";
+  }
+
+  private hasInputTranscription(value: unknown): boolean {
+    if (!value || typeof value !== "object") return false;
+    const session = value as {
+      input_audio_transcription?: unknown;
+      audio?: { input?: { transcription?: unknown } };
+    };
+    return Boolean(session.input_audio_transcription ?? session.audio?.input?.transcription);
   }
 
   private extractText(message: unknown): unknown {
