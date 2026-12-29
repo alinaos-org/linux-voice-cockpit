@@ -83,6 +83,10 @@ export interface VoiceRoutePreference {
 
 export interface BrowserConfiguration {
   realtime: VoiceRoutePreference;
+  sessions: Array<{
+    key: string;
+    label: string;
+  }>;
 }
 
 export interface CockpitProjection {

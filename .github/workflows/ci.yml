@@ -23,3 +23,5 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+      # Uses the Chrome that ships with the runner image.
+      - run: npm run test:browser

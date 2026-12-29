@@ -158,12 +158,15 @@ test("Gateway WebSocket rejects an in-flight RPC when the peer closes", async (c
     });
   });
   context.after(() => fixture.close());
+  const lost: string[] = [];
   const client = new GatewayWebSocketClient({
     url: fixture.url,
     token: "fixture-token",
     requestTimeoutMs: 250,
+    onDisconnect: (error) => lost.push(error.message),
   });
 
   await client.connect();
   await assert.rejects(client.request("talk.catalog", {}), /Gateway connection closed/);
+  assert.deepEqual(lost, ["Gateway connection closed"]);
 });

@@ -28,6 +28,8 @@ npm run check
 npm test
 ```
 
+`npm run test:browser` drives the built page in a real Chrome with a scripted Gateway, a synthetic microphone and a loopback voice peer. It covers keyboard control, reconnecting, and laptop and compact layouts. Set `CHROME_PATH` to use another Chromium build.
+
 These commands build and test the local code. They do not prove that a provider account can create a realtime session.
 
 ## Try the microphone canary
@@ -43,7 +45,8 @@ stores. Do not put tokens in committed files.
 | `OPENCLAW_GATEWAY_URL` | Gateway WebSocket endpoint; defaults to the local gateway |
 | `COCKPIT_REALTIME_MODEL` | Optional model preference passed to `talk.client.create` |
 | `COCKPIT_REALTIME_VOICE` | Optional voice preference passed to `talk.client.create` |
-| `COCKPIT_SESSION_KEY` | The one session admitted by the canary proxy |
+| `COCKPIT_SESSION_KEYS` | Comma-separated session allowlist shown in the selector (up to 32) |
+| `COCKPIT_SESSION_KEY` | Backward-compatible single-session allowlist |
 | `COCKPIT_PORT` | Local canary port; default `4280` |
 
 ```sh
@@ -52,7 +55,7 @@ npm run canary
 ```
 
 Open the loopback address printed by the service on the same machine and select
-**Start microphone**. The only supported admission path is OpenClaw Gateway
+**Connect session**. The only supported admission path is OpenClaw Gateway
 Talk: the gateway returns an ephemeral Realtime credential and the browser uses
 it for the WebRTC SDP exchange. The gateway's provider configuration determines
 credential selection and billing. This project does not claim a particular
@@ -84,7 +87,7 @@ Plans describe future integration, not delivered desktop or mobile clients.
 
 **Prototype.** Live authentication, audio behavior, current SDK compatibility, and billing must be qualified on the intended installation. Local tests are not live-account acceptance. Keep the canary loopback-only; use synthetic data in tests and redact provider responses in bug reports.
 
-For changes, run `npm run check` and `npm test`, describe the transport/lifecycle behavior affected, and include any separately performed live canary evidence.
+For changes, run `npm run check`, `npm test` and `npm run test:browser`, describe the transport/lifecycle behavior affected, and include any separately performed live canary evidence.
 
 ## License
 

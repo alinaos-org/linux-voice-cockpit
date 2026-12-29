@@ -31,6 +31,8 @@ export interface GatewayWebSocketOptions {
   url: string;
   token: string;
   requestTimeoutMs?: number;
+  /** An admitted connection ended. Events sent while disconnected are lost. */
+  onDisconnect?(error: Error): void;
 }
 
 /**
@@ -68,6 +70,7 @@ export class GatewayWebSocketClient implements GatewayConnection {
           this.#socket = null;
           this.#ready = null;
         }
+        if (admitted) this.options.onDisconnect?.(error);
       };
       const terminate = () => {
         if (socket.readyState !== WebSocket.CLOSED) socket.terminate();

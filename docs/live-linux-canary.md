@@ -52,7 +52,8 @@ do not commit it or pass it to browser JavaScript.
 | --- | --- |
 | `OPENCLAW_GATEWAY_TOKEN` | Required server-side gateway credential |
 | `OPENCLAW_GATEWAY_URL` | Gateway WebSocket URL; defaults to `ws://127.0.0.1:18789` |
-| `COCKPIT_SESSION_KEY` | OpenClaw session admitted by the narrow proxy |
+| `COCKPIT_SESSION_KEYS` | Comma-separated OpenClaw session allowlist shown in the selector (up to 32) |
+| `COCKPIT_SESSION_KEY` | Backward-compatible single-session allowlist |
 | `COCKPIT_REALTIME_MODEL` | Optional model preference for `talk.client.create` |
 | `COCKPIT_REALTIME_VOICE` | Optional voice preference for `talk.client.create` |
 | `COCKPIT_HOST` | Loopback listener host; keep `127.0.0.1` for the canary |
@@ -69,7 +70,7 @@ response payloads.
 ## Interactive acceptance procedure
 
 1. Open `http://127.0.0.1:4280` on the same machine.
-2. Select **Start microphone** and approve the intended device.
+2. Select **Connect session** and approve the intended device.
 3. Verify that the state reaches `listening` within the configured deadline.
 4. Ask a normal question and verify audible output and barge-in.
 5. Ask the voice model to consult OpenClaw on a bounded question.
